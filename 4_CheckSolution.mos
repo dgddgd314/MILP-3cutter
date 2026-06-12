@@ -1,0 +1,198 @@
+!@encoding CP949
+! 4_CheckSolution.mos
+!
+! Purpose:
+!   Verify whether the solution stored in sol_y and sol_n_cut is feasible.
+!   This file must be included after 3_Solve.mos and before Output.mos.
+
+writeln("Checking solution feasibility...")
+
+declarations
+    EPS_INT = 1.0e-5
+    EPS_LEN = 1.0e-4
+    EPS_OBJ = 1.0e-2
+
+    CheckFail: boolean
+
+    Produced: array(1..MaxNodes) of integer
+
+    ObjRecalc: real
+    yval: real
+    cutval: real
+    cutint: integer
+
+    WidthUsed: integer
+    LaneUsed: integer
+    TypeUsed: integer
+
+    p_used: boolean
+end-declarations
+
+
+! ============================================================
+! 0. Initialize
+! ============================================================
+
+CheckFail := false
+ObjRecalc := 0.0
+
+forall(i in 1..MaxNodes) do
+    Produced(i) := 0
+end-do
+
+
+! ============================================================
+! 1. Pattern-level and variable-level checks
+! ============================================================
+
+forall(p in PATTERNS) do
+
+    yval := sol_y(p)
+
+    if yval < -EPS_LEN then
+        writeln("CHECK FAIL: negative y value at pattern ", p,
+                " | y = ", yval)
+        CheckFail := true
+    end-if
+
+    ObjRecalc += yval
+
+    WidthUsed := 0
+    LaneUsed := 0
+    TypeUsed := 0
+    p_used := false
+
+    if yval > EPS_LEN then
+        p_used := true
+    end-if
+
+    ! Compute pattern width, lane count, and product type count
+    forall(i in NODES | A(i,p) > 0) do
+        WidthUsed += W(i) * A(i,p)
+        LaneUsed += A(i,p)
+        TypeUsed += 1
+
+        if sol_n_cut(i,p) > EPS_INT then
+            p_used := true
+        end-if
+    end-do
+
+    ! Check machine constraints only for used patterns
+    if p_used then
+
+        if WidthUsed > W_MAX then
+            writeln("CHECK FAIL: width violation at pattern ", p,
+                    " | width used = ", WidthUsed,
+                    " | W_MAX = ", W_MAX)
+            CheckFail := true
+        end-if
+
+        if LaneUsed > 7 then
+            writeln("CHECK FAIL: lane violation at pattern ", p,
+                    " | lanes = ", LaneUsed)
+            CheckFail := true
+        end-if
+
+        if TypeUsed > 3 then
+            writeln("CHECK FAIL: product type violation at pattern ", p,
+                    " | product types = ", TypeUsed)
+            CheckFail := true
+        end-if
+
+    end-if
+
+    ! Check n_cut values and length feasibility
+    forall(i in NODES | A(i,p) > 0) do
+
+        cutval := sol_n_cut(i,p)
+
+        if cutval < -EPS_INT then
+            writeln("CHECK FAIL: negative n_cut at product ", i,
+                    ", pattern ", p,
+                    " | n_cut = ", cutval)
+            CheckFail := true
+        end-if
+
+        ! Round solver value to nearest integer
+        cutint := floor(cutval + 0.5)
+
+        if abs(cutval - cutint) > EPS_INT then
+            writeln("CHECK FAIL: non-integer n_cut at product ", i,
+                    ", pattern ", p,
+                    " | n_cut = ", cutval)
+            CheckFail := true
+        end-if
+
+        if cutint > 0 then
+
+            ! Length condition:
+            ! y_p must be at least l_i * n_ip for every product i in pattern p.
+            if yval + EPS_LEN < L(i) * cutint then
+                writeln("CHECK FAIL: length violation at product ", i,
+                        ", pattern ", p,
+                        " | y = ", yval,
+                        " | required = ", L(i) * cutint)
+                CheckFail := true
+            end-if
+
+            ! Accumulate production quantity:
+            ! produced_i += lane_count * cutting_count
+            Produced(i) += A(i,p) * cutint
+
+        end-if
+
+    end-do
+
+end-do
+
+
+! ============================================================
+! 2. Demand satisfaction check
+! ============================================================
+
+forall(i in NODES | D(i) > 0) do
+    if Produced(i) < D(i) then
+        writeln("CHECK FAIL: demand violation at product ", i,
+                " | produced = ", Produced(i),
+                " | demand = ", D(i))
+        CheckFail := true
+    end-if
+end-do
+
+
+! ============================================================
+! 3. Objective consistency check
+! ============================================================
+
+if abs(ObjRecalc - ObjValue) > EPS_OBJ then
+    writeln("CHECK WARNING: objective mismatch",
+            " | ObjValue = ", ObjValue,
+            " | recalculated = ", ObjRecalc)
+
+    ! This is treated as a failure because OD01_STAT.csv should report
+    ! the actual total raw paper length.
+    CheckFail := true
+end-if
+
+
+! ============================================================
+! 4. Final status handling
+! ============================================================
+
+if CheckFail then
+
+    writeln("Solution feasibility check failed.")
+    writeln("Writing OD01_STAT.csv as -1, -1 and terminating.")
+
+    fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+    writeln("-1, -1")
+    fclose(F_OUTPUT)
+
+    exit(0)
+
+else
+
+    writeln("Solution feasibility check passed.")
+    writeln("Recalculated objective = ", ObjRecalc)
+
+end-if

@@ -1,0 +1,224 @@
+!@encoding CP949
+!@encoding CP949
+model Model_B_3Cutter
+uses "mmxprs"
+
+    parameters
+        DATA_DIR = './data'
+        FILE_NAME = 'orders1.txt'
+        W_MAX = 2800
+        TIME_LIMIT = 60
+    end-parameters
+
+    declarations
+        MaxNodes = 100
+        NODES: set of integer
+        ProdID: array(1..MaxNodes) of string
+        W: array(1..MaxNodes) of integer
+        L: array(1..MaxNodes) of integer
+        D: array(1..MaxNodes) of integer
+        N: integer
+        
+        IOCheck: integer
+    end-declarations
+
+    IOCheck := 0
+    N := 0
+
+    !-----------------------------------------------------------
+    ! 1. Data Input
+    !-----------------------------------------------------------
+    fopen(DATA_DIR + '/' + FILE_NAME, F_INPUT)
+    if getparam("iostatus") <> 0 then
+        writeln("warning: can't open ", FILE_NAME)
+        IOCheck := 1
+    else
+        while(not iseof) do
+            N := N + 1
+            readln(ProdID(N), W(N), L(N), D(N))
+            if getparam("nbread") <> 4 then
+                IOCheck := 1
+                writeln(N, "th input line has problem with structure")
+                N := N - 1
+                break
+            end-if
+        end-do
+        fclose(F_INPUT)
+    end-if
+
+    if IOCheck = 1 or N = 0 then
+        fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+        writeln('-1, -1')
+        fclose(F_OUTPUT)
+        exit(0) 
+    end-if
+
+    NODES := 1..N
+    
+    declarations
+        K_MAX = N ! 최대 허용 셋업 수
+        SETUPS = 1..K_MAX
+        J_MAX = 7
+        SLITS = 1..J_MAX
+    end-declarations
+
+    !-----------------------------------------------------------
+    ! 2. Model Implementation (3-Cutter)
+    !-----------------------------------------------------------
+    declarations
+        y: array(SETUPS) of mpvar               ! 셋업 k의 총 길이
+        z: array(NODES, SETUPS) of mpvar        ! 제품 i가 셋업 k에 포함되는지 여부
+        b: array(SLITS, NODES, SETUPS) of mpvar ! 셋업 k에서 제품 i를 j개 배치하는지 여부
+        n_cut: array(NODES, SETUPS) of mpvar    ! 셋업 k에서 제품 i의 커팅 횟수
+        v: array(SLITS, NODES, SETUPS) of mpvar ! 선형화 보조변수 (j * n_cut)
+        
+        ObjVal: linctr
+        BigM: array(NODES) of integer
+    end-declarations
+
+    forall(i in NODES) BigM(i) := D(i)
+
+    ! 변수 타입 지정
+    forall(k in SETUPS) do
+        y(k) is_continuous
+        forall(i in NODES) do
+            z(i, k) is_binary
+            n_cut(i, k) is_integer
+            forall(j in SLITS) do
+                b(j, i, k) is_binary
+                v(j, i, k) is_continuous
+            end-do
+        end-do
+    end-do
+
+    ! 목적함수: 총 원지 사용 길이 최소화
+    ObjVal := sum(k in SETUPS) y(k)
+
+    declarations
+        DemandReq: array(NODES) of linctr
+        LengthReq: array(NODES, SETUPS) of linctr
+        CutterLimit: array(SETUPS) of linctr
+        SlitterLimit: array(SETUPS) of linctr
+        WidthLimit: array(SETUPS) of linctr
+        LinkZB: array(NODES, SETUPS) of linctr
+        CutZero: array(NODES, SETUPS) of linctr
+        Sym_Setup: array(1..K_MAX-1) of linctr
+        Lin1, Lin2, Lin3: array(SLITS, NODES, SETUPS) of linctr
+    end-declarations
+
+    ! 1. 수요 충족 제약
+    forall(i in NODES) do
+        DemandReq(i) := sum(k in SETUPS, j in SLITS) j * v(j, i, k) >= D(i)
+    end-do
+
+    forall(k in SETUPS) do
+        ! 2. 3-Cutter 제약 (셋업당 최대 3종류 길이)
+        CutterLimit(k) := sum(i in NODES) z(i, k) <= 3
+        
+        ! 3. 7-Slitter 제약 (셋업당 최대 7개 폭)
+        SlitterLimit(k) := sum(i in NODES, j in SLITS) j * b(j, i, k) <= 7
+        
+        ! 4. 원지 폭 한계 제약
+        WidthLimit(k) := sum(i in NODES, j in SLITS) W(i) * j * b(j, i, k) <= W_MAX
+
+        forall(i in NODES) do
+            ! 5. 셋업별 길이 요구조건
+            LengthReq(i, k) := y(k) >= L(i) * n_cut(i, k)
+            
+            ! 6. 배치 여부 연동
+            LinkZB(i, k) := sum(j in SLITS) b(j, i, k) = z(i, k)
+            
+            ! 제품 미포함 시 커팅 횟수 0
+            CutZero(i, k) := n_cut(i, k) <= BigM(i) * z(i, k)
+
+            ! 7. 변수 곱 선형화 (v = b * n_cut)
+            forall(j in SLITS) do
+                Lin1(j, i, k) := v(j, i, k) <= BigM(i) * b(j, i, k)
+                Lin2(j, i, k) := v(j, i, k) <= n_cut(i, k)
+                Lin3(j, i, k) := v(j, i, k) >= n_cut(i, k) - BigM(i) * (1 - b(j, i, k))
+            end-do
+        end-do
+    end-do
+
+    ! 8. 대칭성 제거 (Symmetry Breaking) - 탐색 속도 향상
+    forall(k in 1..K_MAX-1) do
+        Sym_Setup(k) := y(k) >= y(k+1)
+    end-do
+
+    !-----------------------------------------------------------
+    ! 3. Solver Setting & Execution
+    !-----------------------------------------------------------
+    setparam("XPRS_MAXTIME", TIME_LIMIT)
+	setparam("XPRS_MIPPRESOLVE", -1)
+	setparam("XPRS_SYMMETRY", 2)    
+	setparam("XPRS_CUTSTRATEGY", 3) 
+	setparam("XPRS_HEURSTRATEGY", 3)
+	setparam("XPRS_NODESELECTION", 2)
+
+    minimize(ObjVal) 
+
+    if getprobstat <> XPRS_OPT and getprobstat <> XPRS_UNF then
+        fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+        writeln('-1, -1')
+        fclose(F_OUTPUT)
+        exit(0)
+    end-if
+
+    if getprobstat = XPRS_UNF then
+        writeln("problem has stopped because of MAXTIME")
+    end-if
+    
+    if getprobstat = XPRS_INF then
+        writeln("problem has no solution")
+    end-if
+
+    writeln("solution found!: ", getsol(ObjVal), " (mm)")
+
+    !-----------------------------------------------------------
+    ! 4. Print the Output (물리적 슬롯 기준 출력)
+    !-----------------------------------------------------------
+    fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+    writeln(getsol(ObjVal), ', 0')
+    fclose(F_OUTPUT)
+
+    fopen(DATA_DIR + '/OD02_RESULT.csv', F_OUTPUT)
+    declarations
+        slot_cnt: integer
+        j_val: integer
+    end-declarations
+
+    forall(k in SETUPS | getsol(y(k)) > 0) do
+        write(k, ', ', getsol(y(k))/1000, ', ')
+        slot_cnt := 0
+        
+        ! 해당 셋업에 포함된 제품들을 찾아 물리적 슬롯(Slitter) 단위로 쪼개어 기록
+        forall(i in NODES | getsol(z(i, k)) > 0.5) do
+            j_val := 0
+            ! 제품 i가 폭 방향으로 몇 개(j) 배치되었는지 확인
+            forall(j in SLITS | getsol(b(j, i, k)) > 0.5) do
+                j_val := j
+            end-do
+            
+            ! 확인된 개수(j_val)만큼 반복하여 슬롯 기록
+            if j_val > 0 then
+                forall(s in 1..j_val) do
+                    write(ProdID(i), ', ', W(i), ', ', L(i), ', ', getsol(n_cut(i, k)), ', ')
+                    slot_cnt := slot_cnt + 1
+                end-do
+            end-if
+        end-do
+        
+        ! 사용하지 않은 나머지 슬롯(최대 7개)을 0으로 패딩
+        while (slot_cnt < 7) do
+            if slot_cnt = 6 then
+                write('0, 0, 0, 0')
+            else
+                write('0, 0, 0, 0, ')
+            end-if
+            slot_cnt := slot_cnt + 1
+        end-do
+        writeln('')
+    end-do
+    fclose(F_OUTPUT)
+
+end-model

@@ -1,0 +1,9 @@
+# Mosel/Xpress generated files
+*.bim
+*.bdg
+
+# Runtime output files
+data/OD01_STAT.csv
+data/OD02_RESULT.csv
+legacy/**/data/OD01_STAT.csv
+legacy/**/data/OD02_RESULT.csv

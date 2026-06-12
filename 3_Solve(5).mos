@@ -1,0 +1,339 @@
+!@encoding CP949
+! 3_Solve(5).mos
+writeln("Building and Solving the MILP Model...")
+
+declarations
+    J_MAX = 7
+
+    ! Decision variables
+    y: array(PATTERNS) of mpvar
+    n_cut: dynamic array(NODES, PATTERNS) of mpvar
+
+    ! Objective and constraints
+    ObjVal: linctr
+    DemandReq: array(NODES) of linctr
+    LengthReq: dynamic array(NODES, PATTERNS) of linctr
+    LengthLB: array(NODES) of linctr
+    CycleLB: array(NODES) of linctr
+    ProdUpperCut: array(NODES) of linctr
+
+    ! Product-wise pattern information
+    Max_K: array(NODES) of integer
+    MissingPattern: boolean
+    NumNCutVars: integer
+
+    ! Adaptive cut separation
+    SEP_ROUNDS = 2
+    EPS_CUT_ABS = 1.0e-4
+    EPS_CUT_REL = 1.0e-7
+
+    LenRoundCut: dynamic array(NODES, 1..J_MAX, 1..J_MAX) of linctr
+    LenCutAdded: array(NODES, 1..J_MAX, 1..J_MAX) of boolean
+
+    sep_iter: integer
+    added_this_round: integer
+    total_len_cuts: integer
+
+    best_k: integer
+    best_r: integer
+
+    lhs_cut: real
+    rhs_cut: real
+    rhs_int: integer
+    cur_violation: real
+    best_violation: real
+    cut_tolerance: real
+
+    stop_sep: boolean
+end-declarations
+
+
+! =========================================================================
+! 0. Product-wise maximum multiplicity and feasibility check
+! =========================================================================
+
+MissingPattern := false
+
+forall(i in NODES) do
+    Max_K(i) := 0
+
+    forall(p in PATTERNS) do
+        if A(i,p) > Max_K(i) then
+            Max_K(i) := A(i,p)
+        end-if
+    end-do
+
+    if D(i) > 0 and Max_K(i) = 0 then
+        writeln("No pattern can produce product ", i, " although D(i) > 0.")
+        MissingPattern := true
+    end-if
+end-do
+
+if MissingPattern then
+    fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+    writeln('-1, -1')
+    fclose(F_OUTPUT)
+    exit(0)
+end-if
+
+
+! =========================================================================
+! 1. Variables
+! =========================================================================
+
+NumNCutVars := 0
+
+forall(p in PATTERNS) do
+    y(p) is_continuous
+    y(p) >= 0
+end-do
+
+! n_cut(i,p)는 실제로 제품 i를 포함하는 패턴에 대해서만 생성한다.
+! n_cut upper bound와 y upper bound는 제거한다.
+forall(i in NODES, p in PATTERNS | D(i) > 0 and A(i,p) > 0) do
+    create(n_cut(i,p))
+    n_cut(i,p) is_integer
+    n_cut(i,p) >= 0
+
+    LengthReq(i,p) := y(p) >= L(i) * n_cut(i,p)
+
+    NumNCutVars += 1
+end-do
+
+writeln("Created n_cut variables: ", NumNCutVars)
+
+
+! =========================================================================
+! 2. Objective
+! =========================================================================
+
+ObjVal := sum(p in PATTERNS) y(p)
+
+
+! =========================================================================
+! 3. Core demand constraints
+! =========================================================================
+
+forall(i in NODES | D(i) > 0) do
+    DemandReq(i) :=
+        sum(p in PATTERNS | A(i,p) > 0) A(i,p) * n_cut(i,p) >= D(i)
+end-do
+
+
+! =========================================================================
+! 4. Core valid inequalities
+! =========================================================================
+
+! -------------------------------------------------------------------------
+! 4-1. Product-wise length lower bound
+! y(p) >= L(i)*n_cut(i,p) 와 수요제약으로부터 유도된다.
+! -------------------------------------------------------------------------
+
+forall(i in NODES | D(i) > 0) do
+    LengthLB(i) :=
+        sum(p in PATTERNS | A(i,p) > 0) A(i,p) * y(p) >= L(i) * D(i)
+end-do
+
+
+! -------------------------------------------------------------------------
+! 4-2. Product-wise minimum cutting cycle lower bound
+!
+! 제품 i는 한 cycle에서 최대 Max_K(i)개까지만 생산 가능하다.
+! 따라서 최소 cycle 수는 ceil(D(i)/Max_K(i)).
+! -------------------------------------------------------------------------
+
+forall(i in NODES | D(i) > 0) do
+    CycleLB(i) :=
+        sum(p in PATTERNS | A(i,p) > 0) n_cut(i,p) >= ceil(D(i) / real(Max_K(i)))
+end-do
+
+
+! -------------------------------------------------------------------------
+! 4-3. Product overproduction upper cut
+!
+! 이 제약은 모든 feasible solution에 대해 valid한 cut은 아니지만,
+! 현재 목적함수 min sum y(p) 하에서는 optimality-preserving restriction이다.
+!
+! 어떤 제품 i의 총 생산량이 D(i)+Max_K(i) 이상이면,
+! n_cut(i,p)>0인 항 하나를 1 줄여도 수요를 유지할 수 있고,
+! y 제약은 약해지므로 목적값은 나빠지지 않는다.
+!
+! 따라서 항상 다음을 만족하는 최적해가 존재한다:
+! D(i) <= 생산량(i) <= D(i)+Max_K(i)-1
+! -------------------------------------------------------------------------
+
+forall(i in NODES | D(i) > 0) do
+    ProdUpperCut(i) :=
+        sum(p in PATTERNS | A(i,p) > 0) A(i,p) * n_cut(i,p) <= D(i) + Max_K(i) - 1
+end-do
+
+writeln("Injected LengthLB, CycleLB, and Product Overproduction Cuts.")
+
+
+! =========================================================================
+! 5. Adaptive generalized length-rounding cut separation
+! =========================================================================
+!
+! 기존 Slot-Partitioned Cut:
+!   sum_p ceil(A(i,p)/k) * y(p) >= L(i)*ceil(D(i)/k)
+!
+! 이를 r/k rounding으로 일반화한다:
+!   sum_p ceil(r*A(i,p)/k) * y(p) >= L(i)*ceil(r*D(i)/k)
+!
+! 단, 모든 cut을 무조건 주입하지 않는다.
+! LP relaxation을 먼저 풀고, 실제로 위반된 cut만 추가한다.
+! 각 separation round에서 제품별로 가장 많이 위반된 cut 하나만 추가한다.
+! =========================================================================
+
+forall(i in NODES, k in 1..J_MAX, r in 1..J_MAX) do
+    LenCutAdded(i,k,r) := false
+end-do
+
+total_len_cuts := 0
+sep_iter := 0
+stop_sep := false
+
+while(sep_iter < SEP_ROUNDS and not stop_sep) do
+    sep_iter += 1
+    added_this_round := 0
+
+    writeln("Separation round ", sep_iter, ": solving LP relaxation...")
+
+    minimize(XPRS_LIN, ObjVal)
+
+    if getprobstat <> XPRS_OPT then
+        writeln("LP separation stopped. LP status = ", getprobstat)
+        stop_sep := true
+    else
+
+        forall(i in NODES | D(i) > 0 and Max_K(i) >= 2) do
+
+            best_k := 0
+            best_r := 0
+            best_violation := 0.0
+
+            forall(k in 2..Max_K(i)) do
+                forall(r in 1..k-1 | not LenCutAdded(i,k,r)) do
+
+                    rhs_int := ceil((r * D(i)) / real(k))
+                    rhs_cut := L(i) * rhs_int
+
+                    lhs_cut :=
+                        sum(p in PATTERNS | A(i,p) > 0)
+                            ceil((r * A(i,p)) / real(k)) * getsol(y(p))
+
+                    cur_violation := rhs_cut - lhs_cut
+
+                    cut_tolerance := EPS_CUT_ABS + EPS_CUT_REL * rhs_cut
+
+                    if cur_violation > cut_tolerance and cur_violation > best_violation then
+                        best_violation := cur_violation
+                        best_k := k
+                        best_r := r
+                    end-if
+
+                end-do
+            end-do
+
+            ! 제품 i에 대해 가장 강하게 위반된 cut 하나만 추가
+            if best_k > 0 then
+                rhs_int := ceil((best_r * D(i)) / real(best_k))
+                rhs_cut := L(i) * rhs_int
+
+                LenRoundCut(i,best_k,best_r) :=
+                    sum(p in PATTERNS | A(i,p) > 0)
+                        ceil((best_r * A(i,p)) / real(best_k)) * y(p) >= rhs_cut
+
+                LenCutAdded(i,best_k,best_r) := true
+                added_this_round += 1
+                total_len_cuts += 1
+            end-if
+
+        end-do
+
+        writeln("Separation round ", sep_iter,
+                " | added generalized length-rounding cuts: ",
+                added_this_round)
+
+        if added_this_round = 0 then
+            stop_sep := true
+        end-if
+
+    end-if
+end-do
+
+writeln("Total separated generalized length-rounding cuts: ", total_len_cuts)
+
+
+! =========================================================================
+! 6. Solver settings for final MIP
+! =========================================================================
+
+setparam("XPRS_MAXTIME", TIME_LIMIT)
+setparam("XPRS_MAXMEMORYHARD", 0)
+
+setparam("XPRS_MIPPRESOLVE", -1)
+setparam("XPRS_SYMMETRY", 2)
+setparam("XPRS_CUTSTRATEGY", 3)
+setparam("XPRS_HEURSTRATEGY", 3)
+setparam("XPRS_NODESELECTION", 2)
+setparam("XPRS_THREADS", 12)
+
+
+! =========================================================================
+! 7. Final MIP solve
+! =========================================================================
+
+writeln("Solving final MIP with adaptive cuts...")
+
+minimize(ObjVal)
+
+
+! =========================================================================
+! 8. Status handling
+! =========================================================================
+
+if getprobstat = XPRS_INF then
+    writeln("problem has no solution")
+
+    fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+    writeln('-1, -1')
+    fclose(F_OUTPUT)
+
+    exit(0)
+end-if
+
+if getprobstat <> XPRS_OPT and getprobstat <> XPRS_UNF then
+    writeln("solver stopped with unexpected status: ", getprobstat)
+
+    fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+    writeln('-1, -1')
+    fclose(F_OUTPUT)
+
+    exit(0)
+end-if
+
+if getprobstat = XPRS_OPT then
+    writeln("optimal solution found.")
+end-if
+
+if getprobstat = XPRS_UNF then
+    writeln("problem stopped before proving optimality. Using best available solution.")
+end-if
+
+writeln("solution found!: ", getsol(ObjVal), " (mm)")
+
+
+! =========================================================================
+! 9. Store solution
+! =========================================================================
+
+ObjValue := getsol(ObjVal)
+
+forall(p in PATTERNS) do
+    sol_y(p) := getsol(y(p))
+
+    forall(i in NODES | D(i) > 0 and A(i,p) > 0) do
+        sol_n_cut(i,p) := getsol(n_cut(i,p))
+    end-do
+end-do

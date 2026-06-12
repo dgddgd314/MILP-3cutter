@@ -1,0 +1,136 @@
+!@encoding CP949
+model Model_A_1Cutter
+uses "mmxprs"
+
+    parameters
+        DATA_DIR = './data'
+        FILE_NAME = 'orders2.txt'
+        W_MAX = 2800
+        TIME_LIMIT = 60
+    end-parameters
+
+    declarations
+        MaxNodes = 100
+        NODES: set of integer
+        ProdID: array(1..MaxNodes) of string
+        W: array(1..MaxNodes) of integer
+        L: array(1..MaxNodes) of integer
+        D: array(1..MaxNodes) of integer
+        N: integer
+        
+        IOCheck: integer
+    end-declarations
+
+    IOCheck := 0
+    N := 0
+
+    !-----------------------------------------------------------
+    ! 1. Data Input
+    !-----------------------------------------------------------
+    fopen(DATA_DIR + '/' + FILE_NAME, F_INPUT)
+    if getparam("iostatus") <> 0 then
+        writeln("warning: can't open ", FILE_NAME)
+        IOCheck := 1
+    else
+        while(not iseof) do
+            N := N + 1
+            readln(ProdID(N), W(N), L(N), D(N))
+            if getparam("nbread") <> 4 then
+            	IOCheck := 1
+            	writeln(N, "th input line has problem with structure")
+                N := N - 1
+                break
+            end-if
+        end-do
+        fclose(F_INPUT)
+    end-if
+
+    if IOCheck = 1 or N = 0 then
+        fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+        writeln('-1, -1')
+        fclose(F_OUTPUT)
+        exit(0) 
+    end-if
+
+    NODES := 1..N
+
+	!-----------------------------------------------------------
+    ! 2. Model Implementation (1-Cutter) - 단순화 버전
+    !-----------------------------------------------------------
+    declarations
+        y: array(NODES) of mpvar     ! 각 제품별 원지 사용 길이
+        n_cut: array(NODES) of mpvar ! 각 제품별 길이 커팅 횟수
+        
+        b: array(NODES) of integer   ! 상수: 폭 방향 배치 개수
+        ObjVal: linctr
+    end-declarations
+
+    ! 사전 계산: 폭 방향으로 최대한 몇 개 들어갈 수 있는지 상수로 확정
+    forall(i in NODES) do
+        b(i) := minlist(7, floor(W_MAX / W(i)))
+    end-do
+
+    ! 변수 타입 지정
+    forall(i in NODES) do
+        y(i) is_continuous
+        n_cut(i) is_integer
+    end-do
+
+    ! 목적함수: 총 원지 사용 길이 최소화
+    ObjVal := sum(i in NODES) y(i)
+
+    ! 제약조건
+    declarations
+        DemandReq: array(NODES) of linctr
+        LengthReq: array(NODES) of linctr
+    end-declarations
+
+    forall(i in NODES) do
+        ! 1. 수요 충족 제약 
+        ! (상수 b(i) * 변수 n_cut(i) 형태이므로 완벽한 선형 수식입니다)
+        DemandReq(i) := b(i) * n_cut(i) >= D(i)
+        
+        ! 2. 필요 원지 길이 제약
+        LengthReq(i) := y(i) >= L(i) * n_cut(i)
+    end-do
+
+    !-----------------------------------------------------------
+    ! 3. Solver Setting & Execution
+    !-----------------------------------------------------------
+    setparam("XPRS_MAXTIME", TIME_LIMIT)
+    
+    minimize(ObjVal)
+    if getprobstat <> XPRS_OPT and getprobstat <> XPRS_UNF then
+        fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+        writeln('-1, -1')
+        fclose(F_OUTPUT)
+        exit(0)
+    end-if
+    
+    if getprobstat = XPRS_UNF then
+    	writeln("problem has stopped because of MAXTIME")
+    end-if
+    
+    if getprobstat = XPRS_INF then
+    	writeln("problem has no solution")
+    end-if
+	
+	writeln("solution found!: ", getsol(ObjVal), " (mm)")
+    !-----------------------------------------------------------
+    ! 4. Print the Output
+    !-----------------------------------------------------------
+    fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+    writeln(getsol(ObjVal), ', 0')
+    fclose(F_OUTPUT)
+
+    fopen(DATA_DIR + '/OD02_RESULT.csv', F_OUTPUT)
+    forall(i in NODES) do
+        ! Setup ID, Length(m), Prod1_ID, Prod1_W, Prod1_L, Prod1_Qty, (zeros for 2~7)
+        write(i, ', ', getsol(y(i))/1000, ', ')
+        write(ProdID(i), ', ', W(i), ', ', L(i), ', ', b(i) * getsol(n_cut(i)), ', ')
+        ! Fill remainder of the 30 columns (6 slots * 4 cols = 24 zeros)
+        writeln('0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0')
+    end-do
+    fclose(F_OUTPUT)
+
+end-model

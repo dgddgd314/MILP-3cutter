@@ -1,0 +1,258 @@
+!@encoding CP949
+!@encoding CP949
+model Model_B_3Cutter_Modular
+uses "mmxprs"
+
+    parameters
+        DATA_DIR = './data'
+        FILE_NAME = 'orders1.txt'
+        W_MAX = 2800
+        TIME_LIMIT = 60
+    end-parameters
+
+    !===========================================================
+    ! 전역 데이터 구조 (Global Data Structures)
+    !===========================================================
+    declarations
+        MaxNodes = 100
+        NODES: set of integer
+        ProdID: array(1..MaxNodes) of string
+        W: array(1..MaxNodes) of integer
+        L: array(1..MaxNodes) of integer
+        D: array(1..MaxNodes) of integer
+        N: integer
+        
+        IOCheck: integer
+        ObjValue: real 
+        
+        ! 모델 공통 상수
+        K_MAX: integer
+        SETUPS: set of integer
+        J_MAX = 7
+        SLITS = 1..J_MAX
+        BigM: array(1..MaxNodes) of integer
+    end-declarations
+
+    ! 로직부와 출력부를 이어주는 '결과 저장용 브릿지 변수'
+    ! (나중에 로직을 휴리스틱 등으로 바꿔도 이 변수들에만 값을 넣어주면 출력은 알아서 작동함)
+    declarations
+        sol_y: array(1..MaxNodes) of real
+        sol_z: array(1..MaxNodes, 1..MaxNodes) of real
+        sol_b: array(1..J_MAX, 1..MaxNodes, 1..MaxNodes) of real
+        sol_n_cut: array(1..MaxNodes, 1..MaxNodes) of real
+    end-declarations
+
+    IOCheck := 0
+    N := 0
+
+    !===========================================================
+    ! 메인 실행부 (Main Execution Flow)
+    !===========================================================
+    forward procedure ReadData
+    forward procedure BuildAndSolveModel
+    forward procedure PrintOutput
+
+    ! 1. 데이터 읽기
+    ReadData
+
+    ! 2. 에러가 없다면 로직 실행 후 결과 출력
+    if IOCheck = 0 and N > 0 then
+        BuildAndSolveModel
+        PrintOutput
+    else
+        ! 입력 에러 시 빈 결과 출력 후 종료
+        fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+        writeln('-1, -1')
+        fclose(F_OUTPUT)
+        exit(0)
+    end-if
+
+    !===========================================================
+    ! [1] 입력부 (Data Input Procedure)
+    !===========================================================
+    procedure ReadData
+        fopen(DATA_DIR + '/' + FILE_NAME, F_INPUT)
+        if getparam("iostatus") <> 0 then
+            writeln("warning: can't open ", FILE_NAME)
+            IOCheck := 1
+        else
+            while(not iseof) do
+                N := N + 1
+                readln(ProdID(N), W(N), L(N), D(N))
+                if getparam("nbread") <> 4 then
+                    IOCheck := 1
+                    writeln(N, "th input line has problem with structure")
+                    N := N - 1
+                    break
+                end-if
+            end-do
+            fclose(F_INPUT)
+        end-if
+        
+        if N > 0 then
+            NODES := 1..N
+            K_MAX := N
+            SETUPS := 1..K_MAX
+            forall(i in NODES) BigM(i) := D(i)
+        end-if
+    end-procedure
+
+    !===========================================================
+    ! [2] 핵심 로직부 (Core Optimization Logic)
+    !===========================================================
+    procedure BuildAndSolveModel
+        declarations
+            y: array(SETUPS) of mpvar               
+            z: array(NODES, SETUPS) of mpvar        
+            b: array(SLITS, NODES, SETUPS) of mpvar 
+            n_cut: array(NODES, SETUPS) of mpvar    
+            v: array(SLITS, NODES, SETUPS) of mpvar 
+            ObjVal: linctr
+        end-declarations
+
+        ! 변수 타입 지정
+        forall(k in SETUPS) do
+            y(k) is_continuous
+            forall(i in NODES) do
+                z(i, k) is_binary
+                n_cut(i, k) is_integer
+                forall(j in SLITS) do
+                    b(j, i, k) is_binary
+                    v(j, i, k) is_continuous
+                end-do
+            end-do
+        end-do
+
+        ObjVal := sum(k in SETUPS) y(k)
+
+        declarations
+            DemandReq: array(NODES) of linctr
+            LengthReq: array(NODES, SETUPS) of linctr
+            CutterLimit: array(SETUPS) of linctr
+            SlitterLimit: array(SETUPS) of linctr
+            WidthLimit: array(SETUPS) of linctr
+            LinkZB: array(NODES, SETUPS) of linctr
+            CutZero: array(NODES, SETUPS) of linctr
+            Sym_Setup: array(1..K_MAX-1) of linctr
+            Lin1, Lin2, Lin3: array(SLITS, NODES, SETUPS) of linctr
+        end-declarations
+
+        ! 제약조건 
+        forall(i in NODES) DemandReq(i) := sum(k in SETUPS, j in SLITS) j * v(j, i, k) >= D(i)
+
+        forall(k in SETUPS) do
+            CutterLimit(k) := sum(i in NODES) z(i, k) <= 3
+            SlitterLimit(k) := sum(i in NODES, j in SLITS) j * b(j, i, k) <= 7
+            WidthLimit(k) := sum(i in NODES, j in SLITS) W(i) * j * b(j, i, k) <= W_MAX
+
+            forall(i in NODES) do
+                LengthReq(i, k) := y(k) >= L(i) * n_cut(i, k)
+                LinkZB(i, k) := sum(j in SLITS) b(j, i, k) = z(i, k)
+                CutZero(i, k) := n_cut(i, k) <= BigM(i) * z(i, k)
+
+                forall(j in SLITS) do
+                    Lin1(j, i, k) := v(j, i, k) <= BigM(i) * b(j, i, k)
+                    Lin2(j, i, k) := v(j, i, k) <= n_cut(i, k)
+                    Lin3(j, i, k) := v(j, i, k) >= n_cut(i, k) - BigM(i) * (1 - b(j, i, k))
+                end-do
+            end-do
+        end-do
+
+        forall(k in 1..K_MAX-1) Sym_Setup(k) := y(k) >= y(k+1)
+
+        ! 1-Cutter Upper Bound 사전 계산 (Cutoff)
+        declarations
+            UB_1Cutter: real
+            max_slots: integer
+        end-declarations
+        
+        UB_1Cutter := 0
+        forall(i in NODES) do
+            max_slots := minlist(7, floor(W_MAX / W(i)))
+            UB_1Cutter := UB_1Cutter + L(i) * ceil(D(i) / max_slots)
+        end-do
+
+        ! Solver 설정
+        setparam("XPRS_MAXTIME", TIME_LIMIT)
+        setparam("XPRS_MIPPRESOLVE", -1)
+        setparam("XPRS_SYMMETRY", 2)    
+        setparam("XPRS_CUTSTRATEGY", 3) 
+        setparam("XPRS_HEURSTRATEGY", 3)
+        setparam("XPRS_NODESELECTION", 2)
+        setparam("XPRS_MIPABSCUTOFF", UB_1Cutter) ! 상한선 강제
+
+        minimize(ObjVal) 
+
+        if getprobstat <> XPRS_OPT and getprobstat <> XPRS_UNF then
+            fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+            writeln('-1, -1')
+            fclose(F_OUTPUT)
+            exit(0)
+        end-if
+
+        if getprobstat = XPRS_UNF then
+            writeln("problem has stopped because of MAXTIME")
+        end-if
+        
+        if getprobstat = XPRS_INF then
+            writeln("problem has no solution")
+        end-if
+
+        writeln("solution found!: ", getsol(ObjVal), " (mm)")
+
+        ! 최적화 결과를 브릿지 전역 변수에 백업 (출력부로 전달하기 위함)
+        ObjValue := getsol(ObjVal)
+        forall(k in SETUPS) sol_y(k) := getsol(y(k))
+        forall(i in NODES, k in SETUPS) do
+            sol_z(i, k) := getsol(z(i, k))
+            sol_n_cut(i, k) := getsol(n_cut(i, k))
+            forall(j in SLITS) sol_b(j, i, k) := getsol(b(j, i, k))
+        end-do
+    end-procedure
+
+    !===========================================================
+    ! [3] 출력부 (Output Procedure)
+    !===========================================================
+    procedure PrintOutput
+        fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+        writeln(ObjValue, ', 0')
+        fclose(F_OUTPUT)
+
+        fopen(DATA_DIR + '/OD02_RESULT.csv', F_OUTPUT)
+        declarations
+            slot_cnt: integer
+            j_val: integer
+        end-declarations
+
+        forall(k in SETUPS | sol_y(k) > 0) do
+            write(k, ', ', sol_y(k)/1000, ', ')
+            slot_cnt := 0
+            
+            forall(i in NODES | sol_z(i, k) > 0.5) do
+                j_val := 0
+                forall(j in SLITS | sol_b(j, i, k) > 0.5) do
+                    j_val := j
+                end-do
+                
+                if j_val > 0 then
+                    forall(s in 1..j_val) do
+                        write(ProdID(i), ', ', W(i), ', ', L(i), ', ', sol_n_cut(i, k), ', ')
+                        slot_cnt := slot_cnt + 1
+                    end-do
+                end-if
+            end-do
+            
+            while (slot_cnt < 7) do
+                if slot_cnt = 6 then
+                    write('0, 0, 0, 0')
+                else
+                    write('0, 0, 0, 0, ')
+                end-if
+                slot_cnt := slot_cnt + 1
+            end-do
+            writeln('')
+        end-do
+        fclose(F_OUTPUT)
+    end-procedure
+
+end-model

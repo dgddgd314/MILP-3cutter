@@ -1,0 +1,254 @@
+!@encoding CP949
+! 3_Solve(4).mos
+writeln("Building and Solving the MILP Model...")
+
+declarations
+    J_MAX = 7
+
+    ! Decision variables
+    y: array(PATTERNS) of mpvar
+    n_cut: dynamic array(NODES, PATTERNS) of mpvar
+
+    ! Objective and constraints
+    ObjVal: linctr
+    DemandReq: array(NODES) of linctr
+    LengthLB: array(NODES) of linctr
+    CycleLB: array(NODES) of linctr
+    AreaLB: linctr
+
+    ! Pattern / product preprocessing
+    Max_K: array(NODES) of integer
+    Yub: real
+    Nub: integer
+    MissingPattern: boolean
+
+    ! Optional valid inequalities
+    SlotCut: dynamic array(NODES, 1..J_MAX) of linctr
+    SlotCutCount: integer
+
+    ! Counters
+    NumNCutVars: integer
+end-declarations
+
+
+! =========================================================================
+! 0. Basic feasibility check and product-wise maximum multiplicity
+! =========================================================================
+
+MissingPattern := false
+
+forall(i in NODES) do
+    Max_K(i) := 0
+
+    forall(p in PATTERNS) do
+        if A(i,p) > Max_K(i) then
+            Max_K(i) := A(i,p)
+        end-if
+    end-do
+
+    if D(i) > 0 and Max_K(i) = 0 then
+        writeln("No pattern can produce product ", i, " although D(i) > 0.")
+        MissingPattern := true
+    end-if
+end-do
+
+if MissingPattern then
+    fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+    writeln('-1, -1')
+    fclose(F_OUTPUT)
+    exit(0)
+end-if
+
+
+! =========================================================================
+! 1. Variables
+! =========================================================================
+
+NumNCutVars := 0
+
+! y(p): length assigned to pattern p
+forall(p in PATTERNS) do
+    y(p) is_continuous
+    y(p) >= 0
+end-do
+
+! n_cut(i,p): number of length-wise cuts for product i under pattern p
+! Create only when A(i,p)>0
+forall(i in NODES, p in PATTERNS | A(i,p) > 0) do
+    create(n_cut(i,p))
+    n_cut(i,p) is_integer
+    n_cut(i,p) >= 0
+
+    ! Product i alone never needs more than ceil(D(i)/A(i,p)) cycles in pattern p
+    Nub := ceil(D(i) / real(A(i,p)))
+    n_cut(i,p) <= Nub
+
+    ! Pattern length must cover the cutting length required by product i
+    y(p) >= L(i) * n_cut(i,p)
+
+    NumNCutVars += 1
+end-do
+
+writeln("Created n_cut variables: ", NumNCutVars)
+
+
+! =========================================================================
+! 2. Variable upper bounds for y(p)
+! =========================================================================
+
+! Since n_cut(i,p) is bounded above, y(p) also has a safe upper bound.
+! This helps the LP relaxation and branch-and-bound.
+forall(p in PATTERNS) do
+    Yub := 0
+
+    forall(i in NODES | A(i,p) > 0) do
+        if L(i) * ceil(D(i) / real(A(i,p))) > Yub then
+            Yub := L(i) * ceil(D(i) / real(A(i,p)))
+        end-if
+    end-do
+
+    if Yub > 0 then
+        y(p) <= Yub
+    else
+        y(p) = 0
+    end-if
+end-do
+
+
+! =========================================================================
+! 3. Objective
+! =========================================================================
+
+ObjVal := sum(p in PATTERNS) y(p)
+
+
+! =========================================================================
+! 4. Demand constraints
+! =========================================================================
+
+forall(i in NODES) do
+    DemandReq(i) :=
+        sum(p in PATTERNS | A(i,p) > 0) A(i,p) * n_cut(i,p) >= D(i)
+end-do
+
+
+! =========================================================================
+! 5. Strong valid inequalities
+! =========================================================================
+
+! 5-1. Product-wise length lower bound
+! From y(p) >= L(i)*n_cut(i,p) and demand satisfaction:
+! sum_p A(i,p)*y(p) >= L(i)*D(i)
+forall(i in NODES) do
+    LengthLB(i) :=
+        sum(p in PATTERNS | A(i,p) > 0) A(i,p) * y(p) >= L(i) * D(i)
+end-do
+
+
+! 5-2. Product-wise minimum number of cutting cycles
+! Since each cycle can produce at most Max_K(i) units of product i:
+! sum_p n_cut(i,p) >= ceil(D(i)/Max_K(i))
+forall(i in NODES | D(i) > 0) do
+    CycleLB(i) :=
+        sum(p in PATTERNS | A(i,p) > 0) n_cut(i,p) >= ceil(D(i) / real(Max_K(i)))
+end-do
+
+
+! 5-3. Global area lower bound
+! Total processed area must cover total required product area.
+AreaLB :=
+    sum(p in PATTERNS) W_MAX * y(p) >=
+    sum(i in NODES) W(i) * L(i) * D(i)
+
+
+! =========================================================================
+! 6. Optional slot-partitioned cuts
+! =========================================================================
+! k=1 is identical to LengthLB, so generate only k>=2.
+! These cuts are valid and often strengthen the root relaxation.
+
+SlotCutCount := 0
+
+forall(i in NODES | D(i) > 0 and Max_K(i) >= 2) do
+    forall(k in 2..Max_K(i)) do
+        SlotCut(i,k) :=
+            sum(p in PATTERNS | A(i,p) > 0) ceil(A(i,p) / real(k)) * y(p) >= L(i) * ceil(D(i) / real(k))
+
+        SlotCutCount += 1
+    end-do
+end-do
+
+writeln("Injected ", SlotCutCount, " Slot-Partitioned Cuts.")
+
+
+! =========================================================================
+! 7. Solver settings
+! =========================================================================
+
+setparam("XPRS_MAXTIME", TIME_LIMIT)
+
+! Presolve on
+setparam("XPRS_MIPPRESOLVE", 1)
+
+! Aggressive but generally safe settings
+setparam("XPRS_SYMMETRY", 2)
+setparam("XPRS_CUTSTRATEGY", 3)
+setparam("XPRS_HEURSTRATEGY", 3)
+setparam("XPRS_NODESELECTION", 2)
+
+
+! =========================================================================
+! 8. Solve
+! =========================================================================
+
+minimize(ObjVal)
+
+
+! =========================================================================
+! 9. Status handling
+! =========================================================================
+
+if getprobstat = XPRS_INF then
+    writeln("problem has no feasible solution")
+
+    fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+    writeln('-1, -1')
+    fclose(F_OUTPUT)
+
+    exit(0)
+end-if
+
+if getprobstat <> XPRS_OPT and getprobstat <> XPRS_UNF then
+    writeln("solver stopped with unexpected status: ", getprobstat)
+
+    fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+    writeln('-1, -1')
+    fclose(F_OUTPUT)
+
+    exit(0)
+end-if
+
+if getprobstat = XPRS_OPT then
+    writeln("optimal solution found.")
+end-if
+
+if getprobstat = XPRS_UNF then
+    writeln("problem stopped before proving optimality. Using best available solution.")
+end-if
+
+writeln("solution found!: ", getsol(ObjVal), " (mm)")
+
+
+! =========================================================================
+! 10. Store solution
+! =========================================================================
+
+ObjValue := getsol(ObjVal)
+
+forall(p in PATTERNS) do
+    sol_y(p) := getsol(y(p))
+
+    forall(i in NODES | A(i,p) > 0) do
+        sol_n_cut(i,p) := getsol(n_cut(i,p))
+    end-do
+end-do

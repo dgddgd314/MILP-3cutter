@@ -1,0 +1,125 @@
+!@encoding CP949
+! 2_Pattern(H1).mos
+writeln("Generating Patterns with Heuristic Filtering...")
+
+declarations
+    max_j: integer
+    max_j2: integer
+    max_j3: integer
+
+    MIN_FILL: real
+    used_width: real
+    fill_ratio: real
+
+    BeforeFilterPatterns: integer
+    RejectedPatterns: integer
+end-declarations
+
+! 최소 폭 사용률
+! 0.90부터 시작해서 0.93, 0.95, 0.97 순서로 실험 추천
+MIN_FILL := 0.95
+
+BeforeFilterPatterns := 0
+RejectedPatterns := 0
+
+! 초기화
+forall(i in NODES, p in 1..MaxPatterns) A(i, p) := 0
+
+
+! =========================================================================
+! [유형 1] 제품 1종류로만 이루어진 패턴
+! 단일 제품 패턴은 feasibility 보장을 위해 유지
+! =========================================================================
+
+forall(i in NODES | D(i) > 0) do
+    max_j := minlist(7, floor(W_MAX / W(i)), D(i))
+
+    if max_j >= 1 then
+        NumPatterns += 1
+        A(i, NumPatterns) := max_j
+    end-if
+end-do
+
+
+! =========================================================================
+! [유형 2] 제품 2종류로 이루어진 패턴
+! 마지막 제품을 최대한 채운 뒤, fill ratio 기준 통과 시에만 추가
+! =========================================================================
+
+forall(i1 in NODES, i2 in NODES |
+       i1 < i2 and D(i1) > 0 and D(i2) > 0) do
+
+    forall(j1 in 1..minlist(6, D(i1))) do
+
+        if W(i1) * j1 <= W_MAX then
+
+            max_j2 := minlist(
+                7 - j1,
+                floor((W_MAX - W(i1) * j1) / W(i2)), D(i2))
+
+            if max_j2 >= 1 then
+                BeforeFilterPatterns += 1
+
+                used_width := W(i1) * j1 + W(i2) * max_j2
+                fill_ratio := used_width / W_MAX
+
+                if fill_ratio >= MIN_FILL then
+                    NumPatterns += 1
+                    A(i1, NumPatterns) := j1
+                    A(i2, NumPatterns) := max_j2
+                else
+                    RejectedPatterns += 1
+                end-if
+            end-if
+
+        end-if
+
+    end-do
+end-do
+
+
+! =========================================================================
+! [유형 3] 제품 3종류로 이루어진 패턴
+! 마지막 제품을 최대한 채운 뒤, fill ratio 기준 통과 시에만 추가
+! =========================================================================
+
+forall(i1 in NODES, i2 in NODES, i3 in NODES |
+       i1 < i2 and i2 < i3 and
+       D(i1) > 0 and D(i2) > 0 and D(i3) > 0) do
+
+    forall(j1 in 1..minlist(5, D(i1))) do
+        forall(j2 in 1..minlist(6-j1, D(i2))) do
+
+            if W(i1) * j1 + W(i2) * j2 <= W_MAX then
+
+                max_j3 := minlist(
+                    7 - j1 - j2,
+                    floor((W_MAX - W(i1) * j1 - W(i2) * j2) / W(i3)), D(i3))
+
+                if max_j3 >= 1 then
+                    BeforeFilterPatterns += 1
+
+                    used_width := W(i1) * j1 + W(i2) * j2 + W(i3) * max_j3
+                    fill_ratio := used_width / W_MAX
+
+                    if fill_ratio >= MIN_FILL then
+                        NumPatterns += 1
+                        A(i1, NumPatterns) := j1
+                        A(i2, NumPatterns) := j2
+                        A(i3, NumPatterns) := max_j3
+                    else
+                        RejectedPatterns += 1
+                    end-if
+                end-if
+
+            end-if
+
+        end-do
+    end-do
+end-do
+
+
+PATTERNS := 1..NumPatterns
+
+writeln("Rejected patterns by fill-ratio heuristic: ", RejectedPatterns)
+writeln("Total valid patterns generated: ", NumPatterns)

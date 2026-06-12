@@ -1,0 +1,41 @@
+!@encoding CP949
+! 5_Output.mos
+writeln("--- Writing Output ---")
+
+fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+writeln(ObjValue, ', 0')
+fclose(F_OUTPUT)
+
+fopen(DATA_DIR + '/OD02_RESULT.csv', F_OUTPUT)
+declarations
+    slot_cnt: integer
+    setup_idx: integer
+end-declarations
+
+setup_idx := 1
+
+forall(p in PATTERNS | sol_y(p) > 0) do
+    write(setup_idx, ', ', sol_y(p)/1000, ', ')
+    slot_cnt := 0
+    
+    forall(i in NODES | A(i, p) > 0 and sol_n_cut(i, p) > 0) do
+        forall(s in 1..A(i, p)) do
+            write(ProdID(i), ', ', W(i), ', ', L(i), ', ', sol_n_cut(i, p), ', ')
+            slot_cnt += 1
+        end-do
+    end-do
+    
+    while (slot_cnt < 7) do
+        if slot_cnt = 6 then
+            write('0, 0, 0, 0')
+        else
+            write('0, 0, 0, 0, ')
+        end-if
+        slot_cnt += 1
+    end-do
+    writeln('')
+    setup_idx += 1
+end-do
+fclose(F_OUTPUT)
+
+writeln("Done!")

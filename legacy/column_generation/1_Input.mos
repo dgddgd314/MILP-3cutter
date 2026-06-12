@@ -1,0 +1,22 @@
+!@encoding CP949
+! 1_Input.mos
+fopen(DATA_DIR + '/' + FILE_NAME, F_INPUT)
+if getparam("iostatus") <> 0 then
+    writeln("warning: can't open ", FILE_NAME)
+    IOCheck := 1
+else
+    while(not iseof) do
+        N := N + 1
+        readln(ProdID(N), W(N), L(N), D(N))
+        if getparam("nbread") <> 4 then
+            IOCheck := 1
+            N := N - 1
+            break
+        end-if
+    end-do
+    fclose(F_INPUT)
+end-if
+
+if N > 0 then
+    NODES := 1..N
+end-if

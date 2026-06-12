@@ -1,0 +1,62 @@
+!@encoding CP949
+model Main_Model
+uses "mmxprs"
+
+    parameters
+        DATA_DIR = './data'
+        FILE_NAME = 'orders2.txt'
+        W_MAX = 2800
+        TIME_LIMIT = 60
+    end-parameters
+
+    !===========================================================
+    ! 전역 데이터 구조 선언
+    !===========================================================
+    declarations
+        MaxNodes = 100
+        NODES: set of integer
+        ProdID: array(1..MaxNodes) of string
+        W: array(1..MaxNodes) of integer
+        L: array(1..MaxNodes) of integer
+        D: array(1..MaxNodes) of integer
+        N: integer
+        IOCheck: integer
+        
+        ! 패턴 관련 전역 변수
+        MaxPatterns = 100000 
+        PATTERNS: set of integer
+        NumPatterns: integer
+        A: array(1..MaxNodes, 1..MaxPatterns) of integer 
+        
+        ! 결과 백업 변수 (출력용)
+        ObjValue: real
+        sol_y: array(1..MaxPatterns) of real
+        sol_n_cut: array(1..MaxNodes, 1..MaxPatterns) of real
+    end-declarations
+
+    IOCheck := 0
+    N := 0
+    NumPatterns := 0
+
+    !===========================================================
+    ! 모듈 파일 호출 및 실행 흐름 제어
+    !===========================================================
+    
+    ! 1. 입력부 코드를 붙여넣고 실행합니다.
+    include "1_Input.mos"
+    
+    ! 2. 입력 도중 에러가 발견되었다면, 비정상 출력 후 프로그램을 즉시 종료합니다.
+    if IOCheck = 1 or N = 0 then
+        fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+        writeln('-1, -1')
+        fclose(F_OUTPUT)
+        exit(0)  ! 여기서 프로그램이 멈추므로 아래 코드는 실행되지 않습니다.
+    end-if
+
+    ! 3. 에러가 없다면 아래의 로직 코드들이 순차적으로 붙여넣어져 실행됩니다.
+    include "2_Pattern(1).mos"
+    include "3_Solve(5).mos"
+    include "4_CheckSolution.mos"
+    include "5_Output.mos"
+
+end-model

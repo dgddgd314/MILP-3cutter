@@ -1,0 +1,70 @@
+!@encoding CP949
+! 4_MIP(1).mos
+writeln("--- Solving Final Integer Problem (MIP) ---")
+
+declarations
+    y: array(PATTERNS) of mpvar            ! 해당 패턴의 총 원지 사용 길이
+    n_cut: dynamic array(NODES, PATTERNS) of mpvar ! 해당 패턴에서 특정 제품을 커팅한 횟수
+    ObjVal: linctr
+    DemandReq: array(NODES) of linctr
+    LengthReq: array(NODES, PATTERNS) of linctr
+end-declarations
+
+! 변수 타입 (y는 연속, 커팅 횟수는 정수)
+forall(p in PATTERNS) y(p) is_continuous
+forall(i in NODES, p in PATTERNS | A(i,p) > 0) do
+    create(n_cut(i,p))
+    n_cut(i,p) is_integer
+end-do
+
+! 목적함수: 총 길이 최소화
+ObjVal := sum(p in PATTERNS) y(p)
+
+! 1. 수요 충족 제약 (미리 구한 상수 A(i,p)를 사용하므로 완벽한 선형)
+forall(i in NODES) do
+    DemandReq(i) := sum(p in PATTERNS) A(i, p) * n_cut(i, p) >= D(i)
+end-do
+
+! 2. 길이 제약 및 비선택 변수 차단
+forall(i in NODES, p in PATTERNS) do
+    LengthReq(i, p):= y(p) >= L(i) * n_cut(i,p)
+end-do
+
+! 3. n_cut(i,p) 상한 
+forall(i in NODES, p in PATTERNS | A(i,p) > 0) do
+    n_cut(i,p) <= ceil(D(i) / A(i,p))
+end-do
+
+! 솔버 세팅
+setparam("XPRS_MAXTIME", TIME_LIMIT)
+setparam("XPRS_MIPPRESOLVE", -1)
+setparam("XPRS_SYMMETRY", 2)    
+setparam("XPRS_CUTSTRATEGY", 3) 
+setparam("XPRS_HEURSTRATEGY", 3)
+setparam("XPRS_NODESELECTION", 2)
+
+minimize(ObjVal)
+
+if getprobstat <> XPRS_OPT and getprobstat <> XPRS_UNF then
+    fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+    writeln('-1, -1')
+    fclose(F_OUTPUT)
+    exit(0)
+end-if
+
+if getprobstat = XPRS_UNF then
+    writeln("problem has stopped because of MAXTIME")
+end-if
+if getprobstat = XPRS_INF then
+    writeln("problem has no solution")
+end-if
+writeln("solution found!: ", getsol(ObjVal), " (mm)")
+
+! 출력부로 넘길 데이터 백업
+ObjValue := getsol(ObjVal)
+forall(p in PATTERNS) do
+    sol_y(p) := getsol(y(p))
+    forall(i in NODES | A(i, p) > 0) do
+        sol_n_cut(i, p) := getsol(n_cut(i, p))
+    end-do
+end-do

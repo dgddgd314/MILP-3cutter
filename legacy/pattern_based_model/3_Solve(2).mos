@@ -1,0 +1,81 @@
+!@encoding CP949
+! 3_Solve(2).mos
+writeln("Building and Solving the MILP Model...")
+
+declarations
+    y: array(PATTERNS) of mpvar
+    n_cut: dynamic array(NODES, PATTERNS) of mpvar
+    ObjVal: linctr
+    Yub: real
+end-declarations
+
+! y는 연속 변수
+forall(p in PATTERNS) y(p) is_continuous
+
+! A(i,p)>0인 경우에만 n_cut 생성
+forall(i in NODES, p in PATTERNS | A(i,p) > 0) do
+    create(n_cut(i,p))
+    n_cut(i,p) is_integer
+
+    ! 개별 n_cut 상한
+    n_cut(i,p) <= ceil(D(i) / A(i,p))
+
+    ! 길이 제약
+    y(p) >= L(i) * n_cut(i,p)
+end-do
+
+! y(p) 상한
+forall(p in PATTERNS) do
+    Yub := max(i in NODES | A(i,p) > 0) L(i) * ceil(D(i) / A(i,p))
+    y(p) <= Yub
+end-do
+
+! 목적함수
+ObjVal := sum(p in PATTERNS) y(p)
+
+! 수요 충족 제약
+forall(i in NODES) do
+    sum(p in PATTERNS | A(i,p) > 0) A(i,p) * n_cut(i,p) >= D(i)
+end-do
+
+! 제품별 length lower bound
+forall(i in NODES) do
+    sum(p in PATTERNS | A(i,p) > 0) A(i,p) * y(p) >= L(i) * D(i)
+end-do
+
+! 전체 면적 lower bound
+sum(p in PATTERNS) W_MAX * y(p) >= sum(i in NODES) W(i) * L(i) * D(i)
+
+! 솔버 세팅
+setparam("XPRS_MAXTIME", TIME_LIMIT)
+setparam("XPRS_MIPPRESOLVE", -1)
+setparam("XPRS_SYMMETRY", 2)
+setparam("XPRS_CUTSTRATEGY", 3)
+setparam("XPRS_HEURSTRATEGY", 3)
+setparam("XPRS_NODESELECTION", 2)
+
+minimize(ObjVal)
+
+if getprobstat <> XPRS_OPT and getprobstat <> XPRS_UNF then
+    fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+    writeln('-1, -1')
+    fclose(F_OUTPUT)
+    exit(0)
+end-if
+
+if getprobstat = XPRS_UNF then
+    writeln("problem has stopped because of MAXTIME")
+end-if
+if getprobstat = XPRS_INF then
+    writeln("problem has no solution")
+end-if
+writeln("solution found!: ", getsol(ObjVal), " (mm)")
+
+! 출력부로 넘길 데이터 백업
+ObjValue := getsol(ObjVal)
+forall(p in PATTERNS) do
+    sol_y(p) := getsol(y(p))
+    forall(i in NODES | A(i, p) > 0) do
+        sol_n_cut(i, p) := getsol(n_cut(i, p))
+    end-do
+end-do

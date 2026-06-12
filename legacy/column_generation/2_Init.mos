@@ -1,0 +1,14 @@
+!@encoding CP949
+! 2_Init.mos
+writeln("--- Generating Initial Dummy Patterns ---")
+
+forall(i in NODES, p in 1..MaxPatterns) A(i, p) := 0
+
+! 각 제품별로 단독 생산하는 패턴 1개씩만 무식하게 만듭니다.
+forall(i in NODES) do
+    NumPatterns += 1
+    A(i, NumPatterns) := minlist(J_MAX, floor(W_MAX / W(i)))
+end-do
+
+PATTERNS := 1..NumPatterns
+writeln("Initial patterns created: ", NumPatterns)

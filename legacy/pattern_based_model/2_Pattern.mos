@@ -1,0 +1,47 @@
+!@encoding CP949
+! 2_Pattern.mos
+writeln("Generating Patterns...")
+
+declarations
+    max_j: integer
+end-declarations
+
+! 초기화
+forall(i in NODES, p in 1..MaxPatterns) A(i, p) := 0
+
+! [유형 1] 제품 1종류로만 이루어진 패턴
+forall(i in NODES) do
+    max_j := minlist(7, floor(W_MAX / W(i)))
+    forall(j in 1..max_j) do
+        NumPatterns += 1
+        A(i, NumPatterns) := j
+    end-do
+end-do
+
+! [유형 2] 제품 2종류로 이루어진 패턴
+forall(i1 in NODES, i2 in NODES | i1 < i2) do
+    forall(j1 in 1..6) do
+        forall(j2 in 1..(7-j1) | W(i1)*j1 + W(i2)*j2 <= W_MAX) do
+            NumPatterns += 1
+            A(i1, NumPatterns) := j1
+            A(i2, NumPatterns) := j2
+        end-do
+    end-do
+end-do
+
+! [유형 3] 제품 3종류로 이루어진 패턴 (3-Cutter의 한계)
+forall(i1 in NODES, i2 in NODES, i3 in NODES | i1 < i2 and i2 < i3) do
+    forall(j1 in 1..5) do
+        forall(j2 in 1..(6-j1)) do
+            forall(j3 in 1..(7-j1-j2) | W(i1)*j1 + W(i2)*j2 + W(i3)*j3 <= W_MAX) do
+                NumPatterns += 1
+                A(i1, NumPatterns) := j1
+                A(i2, NumPatterns) := j2
+                A(i3, NumPatterns) := j3
+            end-do
+        end-do
+    end-do
+end-do
+
+PATTERNS := 1..NumPatterns
+writeln("Total valid patterns generated: ", NumPatterns)

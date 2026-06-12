@@ -1,0 +1,54 @@
+!@encoding CP949
+model Main_CG_Model
+uses "mmxprs"
+
+    parameters
+        DATA_DIR = './data'
+        FILE_NAME = 'orders2.txt'
+        W_MAX = 2800
+        TIME_LIMIT = 60
+    end-parameters
+
+    declarations
+        MaxNodes = 100
+        NODES: set of integer
+        ProdID: array(1..MaxNodes) of string
+        W: array(1..MaxNodes) of integer
+        L: array(1..MaxNodes) of integer
+        D: array(1..MaxNodes) of integer
+        N: integer
+        IOCheck: integer
+        
+        J_MAX = 7
+        MaxPatterns = 5000  ! CG를 쓰면 5000개면 아주 차고 넘칩니다.
+        PATTERNS: set of integer
+        NumPatterns: integer
+        A: array(1..MaxNodes, 1..MaxPatterns) of integer
+        
+        ObjValue: real
+        sol_y: array(1..MaxPatterns) of real
+        sol_n_cut: array(1..MaxNodes, 1..MaxPatterns) of real
+    end-declarations
+
+    IOCheck := 0
+    N := 0
+    NumPatterns := 0
+
+
+    include "1_Input.mos"
+    
+    ! 2. 런타임 에러 체크 및 조기 종료 (Early Exit)
+    if IOCheck = 1 or N = 0 then
+        fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+        writeln('-1, -1')
+        fclose(F_OUTPUT)
+        exit(0)  ! 에러 발생 시 여기서 프로그램 즉시 차단
+    end-if
+
+    ! 3. 에러가 없다면 아래 모듈들이 컴파일 타임에 붙어 정상적으로 순차 실행됨
+    include "2_Init.mos"
+    include "3_CGLoop.mos"
+    include "4_MIP(1).mos"
+    include "5_Output.mos"
+
+end-model

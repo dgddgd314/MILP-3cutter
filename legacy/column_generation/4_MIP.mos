@@ -1,0 +1,52 @@
+!@encoding CP949
+! 4_MIP.mos
+writeln("--- Solving Final Integer Problem (MIP) ---")
+
+declarations
+    y: array(PATTERNS) of mpvar
+    n_cut: array(NODES, PATTERNS) of mpvar
+    ObjVal: linctr
+    DemandReq: array(NODES) of linctr
+    LengthReq: array(NODES, PATTERNS) of linctr
+end-declarations
+
+forall(p in PATTERNS) y(p) is_continuous
+forall(i in NODES, p in PATTERNS) n_cut(i, p) is_integer
+
+ObjVal := sum(p in PATTERNS) y(p)
+
+forall(i in NODES) do
+    DemandReq(i) := sum(p in PATTERNS) A(i, p) * n_cut(i, p) >= D(i)
+end-do
+
+forall(p in PATTERNS) do
+    forall(i in NODES) do
+        if A(i, p) > 0 then
+            LengthReq(i, p) := y(p) >= L(i) * n_cut(i, p)
+        else
+            n_cut(i, p) = 0 
+        end-if
+    end-do
+end-do
+
+setparam("XPRS_MAXTIME", TIME_LIMIT)
+setparam("XPRS_MIPPRESOLVE", 1)
+
+minimize(ObjVal)
+
+if getprobstat <> XPRS_OPT and getprobstat <> XPRS_UNF then
+    fopen(DATA_DIR + '/OD01_STAT.csv', F_OUTPUT)
+    writeln('-1, -1')
+    fclose(F_OUTPUT)
+    exit(0)
+end-if
+
+writeln("solution found!: ", getsol(ObjVal), " (mm)")
+
+ObjValue := getsol(ObjVal)
+forall(p in PATTERNS) do
+    sol_y(p) := getsol(y(p))
+    forall(i in NODES | A(i, p) > 0) do
+        sol_n_cut(i, p) := getsol(n_cut(i, p))
+    end-do
+end-do

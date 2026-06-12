@@ -1,0 +1,72 @@
+!@encoding CP949
+! 3_CGLoop.mos
+writeln("--- Starting Column Generation Loop ---")
+
+declarations
+    y_lp: array(1..MaxPatterns) of mpvar
+    DemandReqLP: array(NODES) of linctr
+    Obj_LP: linctr
+    pi: array(NODES) of real
+
+    a_sub: array(NODES) of mpvar
+    u_sub: array(NODES) of mpvar
+    SubWidth, SubSlit, SubCut: linctr
+    SubLink: array(NODES) of linctr
+    SubObj: linctr
+
+    MaxIter = 100
+    iter: integer
+    new_pattern_found: boolean
+end-declarations
+
+! [하위 문제(Subproblem) 세팅] - 구조는 절대 안 변하고 목적함수만 바뀜
+forall(i in NODES) do
+    a_sub(i) is_integer
+    u_sub(i) is_binary
+    SubLink(i) := a_sub(i) <= J_MAX * u_sub(i)
+end-do
+SubWidth := sum(i in NODES) W(i) * a_sub(i) <= W_MAX
+SubSlit := sum(i in NODES) a_sub(i) <= J_MAX
+SubCut := sum(i in NODES) u_sub(i) <= 3
+
+! [마스터 문제(Master LP) 변수 세팅]
+forall(p in 1..MaxPatterns) y_lp(p) is_continuous
+
+iter := 0
+repeat
+    iter += 1
+
+    ! 1. 마스터 문제 모델링 및 LP 풀기
+    ! LP에서는 n_cut 정수 변수 대신, 연속된 길이에 비례해 생산된다고 가정함 (y_lp / L_i)
+    Obj_LP := sum(p in 1..NumPatterns) y_lp(p)
+    forall(i in NODES) do
+        DemandReqLP(i) := sum(p in 1..NumPatterns) (A(i,p) / L(i)) * y_lp(p) >= D(i)
+    end-do
+
+    minimize(XPRS_LIN, Obj_LP)
+
+    ! 2. 섀도우 프라이스(쌍대 변수) 추출
+    ! pi(i)는 "지금 i번 제품 1개 더 만들려면 원지 얼마 더 써야 해?"라는 현재 가치
+    forall(i in NODES) pi(i) := getdual(DemandReqLP(i))
+
+    ! 3. 하위 문제(Knapsack) 풀기
+    ! 새로운 패턴을 구성할 때의 가치(Reduced Cost) 계산
+    SubObj := sum(i in NODES) (pi(i) / L(i)) * a_sub(i)
+    maximize(SubObj)
+
+    ! 4. 새로운 패턴 유효성 검사
+    ! 가치가 1보다 크면 (원지 1m 쓸 때 1m 이상의 효율을 냄) 패턴 추가
+    new_pattern_found := false
+    if getsol(SubObj) > 1.00001 then
+        new_pattern_found := true
+        NumPatterns += 1
+        forall(i in NODES) A(i, NumPatterns) := round(getsol(a_sub(i)))
+        writeln("Iter ", iter, " | New Pattern added! (Score: ", getsol(SubObj), ") | Total Patterns: ", NumPatterns)
+    else
+        writeln("Iter ", iter, " | No more improving patterns. LP Optimal reached.")
+    end-if
+
+until (not new_pattern_found or iter >= MaxIter)
+
+PATTERNS := 1..NumPatterns
+writeln("--- Column Generation Finished ---")
